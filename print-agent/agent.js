@@ -18,9 +18,9 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const vm = require('node:vm');
 
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const TASK_NAME = 'ChasespotPOS Print Agent';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -257,24 +257,25 @@ async function checkForUpdate(config) {
 
     const next = match[1];
     const target = path.join(__dirname, 'agent.js');
-    const staged = `${target}.next`;
+    const staged = `${target}.candidate.js`;
 
     // A version that has already been swapped in once is never retried: if it fails to
     // start, retrying it on every check would leave the till in a crash loop.
     if (fs.existsSync(`${target}.skip-${next}`)) return;
 
-    fs.writeFileSync(staged, remote, 'utf8');
-
-    // A truncated download must never be allowed to replace a working agent, because the
-    // task would then restart into a file that cannot parse.
-    const syntax = spawnSync(process.execPath, ['--check', staged], { encoding: 'utf8' });
-    if (syntax.status !== 0) {
-      fs.rmSync(staged, { force: true });
-      const detail = String(syntax.stderr || '').trim().split('\n')[0];
-      log(`update ${VERSION} -> ${next} rejected, downloaded file does not parse: ${detail}`);
+    // A truncated or corrupt download must never replace a working agent, because the task
+    // would then restart into a file that cannot run. This checks the source text itself:
+    // an earlier version shelled out to `node --check <staged file>`, which refuses any
+    // extension other than .js/.cjs/.mjs before reading a single byte, so every good update
+    // was "rejected" as unparseable when the staging file was named agent.js.next.
+    try {
+      new vm.Script(remote, { filename: 'agent.candidate.js' });
+    } catch (err) {
+      log(`update ${VERSION} -> ${next} rejected, downloaded file does not parse: ${err.message.split('\n')[0]}`);
       return;
     }
 
+    fs.writeFileSync(staged, remote, 'utf8');
     fs.renameSync(staged, target);
     fs.writeFileSync(`${target}.skip-${next}`, new Date().toISOString(), 'utf8');
     log(`updated agent ${VERSION} -> ${next}, exiting so the scheduled task restarts it`);
