@@ -275,11 +275,14 @@ else {
   # silently loses printing until someone notices. Repeating every minute makes the task
   # look at the agent continuously: running instances are ignored (MultipleInstances
   # IgnoreNew), a missing one is started within a minute, whatever ended it.
+  # No -RepetitionDuration on purpose. Any duration, even [TimeSpan]::MaxValue, is serialised
+  # into the task XML (P99999999DT23H59M59S) and rejected by the scheduler with
+  # "a value which is incorrectly formatted or out of range" (0x80041318). Omitting it is how
+  # "repeat indefinitely" is actually expressed, and that is the form Windows accepts.
   $trigger = New-ScheduledTaskTrigger -AtStartup
-  $repetition = New-ScheduledTaskTrigger -Once -At (Get-Date).Date `
-    -RepetitionInterval (New-TimeSpan -Minutes 1) `
-    -RepetitionDuration ([TimeSpan]::MaxValue)
+  $repetition = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 1)
   $trigger.Repetition = $repetition.Repetition
+
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -290,17 +293,56 @@ else {
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -MultipleInstances IgnoreNew
 
-  Register-ScheduledTask `
-    -TaskName $taskName `
-    -Action $action `
-    -Trigger $trigger `
-    -Principal $principal `
-    -Settings $settings `
-    -Description 'Local print bridge for the Chasespot POS till. Sends receipts and kitchen tickets to their own printers.' `
-    -Force | Out-Null
+  $taskDescription = 'Local print bridge for the Chasespot POS till. Sends receipts and kitchen tickets to their own printers.'
+  $registered = $false
 
-  if (-not $NoStart) {
+  try {
+    Register-ScheduledTask `
+      -TaskName $taskName `
+      -Action $action `
+      -Trigger $trigger `
+      -Principal $principal `
+      -Settings $settings `
+      -Description $taskDescription `
+      -Force `
+      -ErrorAction Stop | Out-Null
+    $registered = $true
+    Write-Host '    registered, restarts the agent every minute if it is not running'
+  }
+  catch {
+    # A supervised task is the goal, an unsupervised one still beats no printing at all,
+    # so fall back to a plain startup task and say so instead of reporting success.
+    Write-Warn "registration with the restart trigger failed: $($_.Exception.Message)"
+    Write-Warn 'falling back to a startup only task, which will NOT restart the agent if it exits'
+    try {
+      Register-ScheduledTask `
+        -TaskName $taskName `
+        -Action $action `
+        -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Principal $principal `
+        -Settings $settings `
+        -Description $taskDescription `
+        -Force `
+        -ErrorAction Stop | Out-Null
+      $registered = $true
+    }
+    catch {
+      Write-Warn "could not register the task: $($_.Exception.Message)"
+      Write-Warn 'files and config are in place; re-run this script from an elevated prompt'
+    }
+  }
+
+  if ($registered -and -not $NoStart) {
     Write-Step 'Starting the agent'
+    # A running agent only knows the config it read at startup, and Start-ScheduledTask is
+    # ignored while the task is already running. Without this stop, new printer names are
+    # written to config.json and the old ones keep being used - which looks exactly like the
+    # setting not being applied.
+    $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($existing -and $existing.State -eq 'Running') {
+      Stop-ScheduledTask -TaskName $taskName
+      Start-Sleep -Seconds 1
+    }
     Start-ScheduledTask -TaskName $taskName
     Start-Sleep -Seconds 2
   }
@@ -315,6 +357,15 @@ if (-not $SkipTask) {
     if (-not $health.printers.counter -or -not $health.printers.kitchen) {
       Write-Warn 'One printer still has no name - printing will fall back to the browser dialog until you set it.'
     }
+    # The agent reports what it actually loaded, so a mismatch means an older instance is
+    # still serving the previous names: config.json alone is not proof.
+    if ($health.printers.counter -ne $config.printers.counter.name -or
+        $health.printers.kitchen -ne $config.printers.kitchen.name) {
+      Write-Warn 'The running agent has different printer names than config.json:'
+      Write-Warn "  config.json: counter='$($config.printers.counter.name)' kitchen='$($config.printers.kitchen.name)'"
+      Write-Warn "  running:     counter='$($health.printers.counter)' kitchen='$($health.printers.kitchen)'"
+      Write-Warn "Restart it: Stop-ScheduledTask -TaskName '$taskName'; Start-ScheduledTask -TaskName '$taskName'"
+    }
   }
   catch {
     Write-Warn "agent did not answer: $($_.Exception.Message)"
@@ -326,8 +377,12 @@ Write-Host ''
 if ($SkipTask) {
   Write-Host 'Done. Files and dependencies are in place; no scheduled task was registered (-SkipTask).' -ForegroundColor Green
 }
+elseif ($registered) {
+  Write-Host 'Done. The agent runs under a scheduled task that restarts it within a minute.' -ForegroundColor Green
+}
 else {
-  Write-Host 'Done. The agent now starts with Windows and updates itself from the deployed app.' -ForegroundColor Green
+  Write-Host 'Not finished: the scheduled task could not be registered.' -ForegroundColor Yellow
+  Write-Host 'Files and config are in place, but nothing keeps the agent running. Re-run from an elevated prompt.' -ForegroundColor Yellow
 }
 Write-Host "Log:    $InstallDir\print-agent.log"
 Write-Host "Config: $configFile"
