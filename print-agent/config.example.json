@@ -1,0 +1,16 @@
+{
+  "port": 9101,
+  "host": "127.0.0.1",
+  "token": "",
+  "appOrigins": ["http://localhost:4200", "http://127.0.0.1:4200"],
+  "updateUrl": "",
+  "updateIntervalMinutes": 30,
+  "printers": {
+    "counter": { "name": "", "label": "Counter printer" },
+    "kitchen": { "name": "", "label": "Kitchen printer" }
+  },
+  "page": {
+    "width": "80mm",
+    "margin": "0mm"
+  }
+}

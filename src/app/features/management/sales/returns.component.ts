@@ -249,7 +249,7 @@ export class ReturnsComponent implements OnInit {
           this.productStore.adjustStock(ret.productId, ret.quantity);
         }
 
-        // Reprint receipt
+        // Reprint the receipt copies only — a return must not reach the kitchen printer
         const cashier = this.userStore.users().find((u) => u._id === updatedSale.cashierId) || null;
         const shift = this.shiftStore.shifts().find((s) => s._id === updatedSale.shiftId) || null;
 
@@ -280,7 +280,9 @@ export class ReturnsComponent implements OnInit {
               (sum: number, item: any) => sum + item.quantity * item.unitPrice,
               0,
             ),
-          });
+          },
+          { includeKitchen: false },
+        );
 
         this.sweetAlert.success(
           `Return confirmed.` + (updatedSale.items.length > 0 ? ` Receipt reprinted.` : ''),

@@ -54,6 +54,19 @@ ng e2e
 
 Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
 
+## Printing
+
+A completed sale produces two print jobs: the customer and cashier copies on the counter
+printer, and the kitchen ticket on the kitchen printer. Browsers cannot choose a printer, so
+each till runs the local agent in [print-agent/](./print-agent/README.md). It starts with
+Windows as a scheduled task, updates itself from the deployed app, and the app falls back to
+the browser print dialog whenever the agent is not running.
+
+```powershell
+# once per till, elevated
+npm run agent:install -- -CounterPrinter "EPSON TM-T20III" -KitchenPrinter "EPSON TM-U220" -AppOrigin "https://pos.example.com"
+```
+
 ## Additional Resources
 
 For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.

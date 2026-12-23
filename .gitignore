@@ -41,6 +41,12 @@ testem.log
 /typings
 __screenshots__/
 
+# Print agent — installed per till, not part of the deployed app
+/print-agent/node_modules
+/print-agent/config.json
+/print-agent/print-agent.log
+/public/print-agent
+
 # System files
 .DS_Store
 Thumbs.db

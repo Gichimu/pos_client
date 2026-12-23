@@ -1,0 +1,14 @@
+{
+  "name": "chasespot-pos-print-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local print agent for the Chasespot POS till: routes the counter receipt and the kitchen ticket to two named Windows printers.",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "dependencies": {
+    "pdf-to-printer": "^5.6.0",
+    "puppeteer-core": "^23.11.1"
+  }
+}
