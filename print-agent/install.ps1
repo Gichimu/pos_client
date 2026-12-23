@@ -148,6 +148,17 @@ if ($Token) { $config.token = $Token }
 if ($AppOrigin) {
   $origin = $AppOrigin.TrimEnd('/')
   if ($config.appOrigins -notcontains $origin) { $config.appOrigins += $origin }
+
+  # Browsers load the app with or without "www", and a single rejected origin sends every
+  # job to the print dialog, so allow both spellings up front.
+  $uri = [System.Uri]$origin
+  if ($uri.Host -ne 'localhost' -and $uri.Host -ne '127.0.0.1') {
+    $altHost = if ($uri.Host.StartsWith('www.')) { $uri.Host.Substring(4) } else { "www.$($uri.Host)" }
+    $alt = '{0}://{1}' -f $uri.Scheme, $altHost
+    if ($config.appOrigins -notcontains $alt) { $config.appOrigins += $alt }
+    Write-Host "    allowed origins: $($config.appOrigins -join ', ')"
+  }
+
   # Lets the till pull future agent versions from the deployed app on its own.
   $config.updateUrl = $origin
 }

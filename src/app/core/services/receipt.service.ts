@@ -72,8 +72,15 @@ export class ReceiptService {
         if (options.includeKitchen === false) return;
 
         const kitchenPrinted = await this.printAgent.print('kitchen', [kitchenDocument]);
-        // Kitchen printer offline or misconfigured — let the cashier route it by hand.
-        if (!kitchenPrinted) this.runPrintJob(this.buildKitchenTicketDocument(data));
+        // Deliberately no dialog fallback here. A dialog would print the kitchen ticket on
+        // the receipt printer, which is exactly the problem this split job set out to end.
+        // Better to lose the ticket loudly than to hand the kitchen's work to the counter.
+        if (!kitchenPrinted) {
+          console.warn(
+            '[print] the kitchen ticket was not printed. Check that the kitchen printer is ' +
+              'powered, reachable and still on the same IP as its Windows queue.',
+          );
+        }
         return;
       }
     }

@@ -25,6 +25,7 @@ export class PrintAgentService {
   private readonly baseUrl = (environment.printAgentUrl ?? DEFAULT_AGENT_URL).replace(/\/+$/, '');
   private available = false;
   private availableUntil = 0;
+  private reportedFailure: string | null = null;
 
   /** Cheap, cached reachability check so a sale doesn't pay a failed request every time. */
   async isAvailable(): Promise<boolean> {
@@ -33,12 +34,35 @@ export class PrintAgentService {
     try {
       const response = await this.request('/health', { method: 'GET' }, PROBE_TIMEOUT_MS);
       this.available = response.ok;
+      if (response.ok) {
+        this.reportedFailure = null;
+      } else {
+        this.report(
+          `agent at ${this.baseUrl} answered HTTP ${response.status}` +
+            (response.status === 403 ? ' - this origin is not in its appOrigins' : ''),
+        );
+      }
     } catch {
       this.available = false;
+      this.report(`no agent answering at ${this.baseUrl}`);
     }
 
     this.availableUntil = Date.now() + AVAILABILITY_TTL_MS;
     return this.available;
+  }
+
+  /**
+   * A silent fallback once cost a day of "the kitchen printer still prints the receipt",
+   * so every degradation is announced once in the console with the reason.
+   */
+  private report(reason: string): void {
+    if (this.reportedFailure === reason) return;
+    this.reportedFailure = reason;
+    console.warn(
+      `[print-agent] ${reason}. Receipts will use the browser print dialog, so every job ` +
+        `lands on whichever printer that dialog defaults to. Check that the agent is running ` +
+        `and that ${window.location.origin} is listed in its appOrigins.`,
+    );
   }
 
   /** Sends one job to one printer. Resolves false when the agent could not print. */
@@ -51,10 +75,28 @@ export class PrintAgentService {
         { method: 'POST', body: JSON.stringify({ target, documents }) },
         PRINT_TIMEOUT_MS,
       );
-      return response.ok;
+
+      if (response.ok) {
+        this.reportedFailure = null;
+        return true;
+      }
+
+      this.report(`the ${target} job was rejected: ${await this.errorDetail(response)}`);
+      return false;
     } catch {
       this.markUnavailable();
+      this.report(`no agent answering at ${this.baseUrl}`);
       return false;
+    }
+  }
+
+  /** The agent returns `{ ok: false, error }`; fall back to the status if it is not JSON. */
+  private async errorDetail(response: Response): Promise<string> {
+    try {
+      const body = (await response.json()) as { error?: string };
+      return body.error ?? `HTTP ${response.status}`;
+    } catch {
+      return `HTTP ${response.status}`;
     }
   }
 

@@ -20,7 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const TASK_NAME = 'ChasespotPOS Print Agent';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -376,6 +376,10 @@ async function handle(req, res, config) {
     if (!documents.length || documents.some((doc) => typeof doc?.html !== 'string')) {
       return send(res, 400, { ok: false, error: 'documents must be [{ title, html }]' }, cors);
     }
+
+    // Logged before printing so the log can answer "did the till call us at all?" even when
+    // the job then fails. A successful /health probe is deliberately silent.
+    log(`print request (${target}) from ${origin ?? 'no-origin'}: ${documents.length} document(s)`);
 
     try {
       const result = await enqueue(() => printJob(target, documents, config));
