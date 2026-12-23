@@ -39,12 +39,14 @@ export class PrintAgentService {
       } else {
         this.report(
           `agent at ${this.baseUrl} answered HTTP ${response.status}` +
-            (response.status === 403 ? ' - this origin is not in its appOrigins' : ''),
+            (response.status === 403
+              ? ` - ${window.location.origin} is not in its appOrigins`
+              : ''),
         );
       }
-    } catch {
+    } catch (error) {
       this.available = false;
-      this.report(`no agent answering at ${this.baseUrl}`);
+      this.report(`no agent answering at ${this.baseUrl} (${describeError(error)})`);
     }
 
     this.availableUntil = Date.now() + AVAILABILITY_TTL_MS;
@@ -83,11 +85,19 @@ export class PrintAgentService {
 
       this.report(`the ${target} job was rejected: ${await this.errorDetail(response)}`);
       return false;
-    } catch {
+    } catch (error) {
       this.markUnavailable();
-      this.report(`no agent answering at ${this.baseUrl}`);
+      this.report(`no agent answering at ${this.baseUrl} (${describeError(error)})`);
       return false;
     }
+  }
+
+  /**
+   * Whatever went wrong last, in words a cashier can act on. Null once printing works
+   * again, so a recovered agent stops being reported as broken.
+   */
+  get failureReason(): string | null {
+    return this.reportedFailure;
   }
 
   /** The agent returns `{ ok: false, error }`; fall back to the status if it is not JSON. */
@@ -140,4 +150,17 @@ export class PrintAgentService {
     const token = environment.printAgentToken;
     return token ? { 'x-print-token': token } : {};
   }
+}
+
+/**
+ * `fetch` rejects with a bare TypeError when the connection is refused or the browser
+ * blocks it, which reads as "Failed to fetch" and tells nobody anything. Say what it means.
+ */
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.name === 'TypeError'
+      ? `blocked or refused: ${error.message}`
+      : `${error.name}: ${error.message}`;
+  }
+  return String(error);
 }

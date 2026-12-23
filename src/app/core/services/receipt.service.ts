@@ -5,6 +5,7 @@ import { SaleItem } from '../models/sale.model';
 import { User } from '../models/user.model';
 import { Shift } from '../models/shift.model';
 import { PrintAgentService } from './print-agent.service';
+import { PrintAlertService } from './print-alert.service';
 
 export interface PrintReceiptData {
   sale: SaleItem;
@@ -31,6 +32,7 @@ type ReceiptCopy = 'customer' | 'cashier';
 @Injectable({ providedIn: 'root' })
 export class ReceiptService {
   private readonly printAgent = inject(PrintAgentService);
+  private readonly printAlerts = inject(PrintAlertService);
 
   /**
    * Prints a sale as two independent print jobs.
@@ -76,15 +78,15 @@ export class ReceiptService {
         // the receipt printer, which is exactly the problem this split job set out to end.
         // Better to lose the ticket loudly than to hand the kitchen's work to the counter.
         if (!kitchenPrinted) {
-          console.warn(
-            '[print] the kitchen ticket was not printed. Check that the kitchen printer is ' +
-              'powered, reachable and still on the same IP as its Windows queue.',
-          );
+          this.printAlerts.kitchenTicketFailed(this.printAgent.failureReason);
         }
         return;
       }
     }
 
+    // Reaching here means every job is about to open a print dialog, which is why all of
+    // them end up on one printer. Say it on screen rather than only in the console.
+    this.printAlerts.agentUnavailable(this.printAgent.failureReason);
     this.printWithDialogs(data, options);
   }
 

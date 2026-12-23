@@ -20,7 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const TASK_NAME = 'ChasespotPOS Print Agent';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -95,6 +95,16 @@ function requireDep(name) {
     return require(name);
   } catch {
     throw new Error(`Missing dependency "${name}" — run "npm install --omit=dev" in ${__dirname}`);
+  }
+}
+
+/** The account the agent runs as. Under the scheduled task this is SYSTEM, which changes
+ *  what the browser needs (see the launch options below). */
+function accountName() {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return process.env.USERNAME || 'unknown account';
   }
 }
 
@@ -173,11 +183,45 @@ async function printJob(target, documents, config) {
     throw error;
   }
 
-  const browser = await puppeteer.launch({
-    executablePath,
-    headless: true,
-    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
-  });
+  const profileDir = path.join(installDir(), 'browser-profile');
+  fs.mkdirSync(profileDir, { recursive: true });
+
+  let browser;
+  try {
+    browser = await puppeteer.launch({
+      executablePath,
+      headless: true,
+      // The agent runs as SYSTEM under a scheduled task. There, Chrome and Edge have no
+      // usable default profile (their usual location lives under a user's AppData), and the
+      // launch dies with "Failed to launch the browser process!". An explicit writable
+      // profile is what makes headless rendering work under a service account.
+      userDataDir: profileDir,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-sync',
+        '--disable-background-networking',
+        // Edge and Chrome refuse to render PDFs for a service account with code integrity
+        // enforced on the renderer, which surfaces as the same opaque launch failure.
+        '--disable-features=RendererCodeIntegrity,Translate,MediaRouter',
+      ],
+    });
+  } catch (err) {
+    log(`could not start ${path.basename(executablePath)} as ${accountName()}: ${err.message}`);
+    log(`  executable: ${executablePath}`);
+    log(`  profile:    ${profileDir}`);
+    const error = new Error(
+      `could not start ${path.basename(executablePath)} to render the ${target} job: ${err.message}. ` +
+        `Profile ${profileDir} must be writable by ${accountName()}.`,
+    );
+    error.status = 503;
+    throw error;
+  }
 
   try {
     for (const document of documents) {
@@ -417,7 +461,10 @@ function start() {
 
   server.listen(config.port, config.host, () => {
     log(`print agent v${VERSION} listening on http://${config.host}:${config.port}`);
+    // Both of these decide whether a job can be rendered, and neither is obvious from the
+    // app side, so they belong in the log next to the version.
     log(`counter="${config.printers.counter.name}" kitchen="${config.printers.kitchen.name}"`);
+    log(`account=${accountName()} browser=${findBrowser() || '(none found)'}`);
   });
 
   if (config.updateUrl) {

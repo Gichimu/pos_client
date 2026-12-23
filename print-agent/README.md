@@ -211,6 +211,19 @@ agent also requires a matching `x-print-token` header — the Angular app sends 
 name. A network printer with its own IP only needs to be reachable through a queue: if it is
 not in Windows yet, add it once with *Add printer → Add manually → TCP/IP port → its IP*.
 
+## Rendering as SYSTEM
+
+The task runs the agent as SYSTEM, and that is the one environment that differs from
+running `node agent.js` by hand as a normal user. Chrome and Edge keep their default profile
+inside a user's `AppData`, which a service account has no usable equivalent for, so a plain
+`launch()` dies with `Failed to launch the browser process!` and every job fails after being
+accepted. The agent therefore passes an explicit `userDataDir`
+(`<install dir>\browser-profile`) and a service-account-safe argument set. Verified with both
+`chrome.exe` and `msedge.exe` rendering an 80mm slip through this path.
+
+If a launch ever fails again, the log names the account, the executable and the profile
+directory, which is everything needed to tell a permissions problem from a missing browser.
+
 ## Troubleshooting
 
 Start here, on the POS computer itself:
