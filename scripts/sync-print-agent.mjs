@@ -12,7 +12,14 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = join(root, 'print-agent');
 const target = join(root, 'public', 'print-agent');
 
-const files = ['agent.js', 'package.json', 'install.ps1', 'uninstall.ps1', 'config.example.json'];
+const files = [
+  'agent.js',
+  'package.json',
+  'install.ps1',
+  'uninstall.ps1',
+  'diagnose.ps1',
+  'config.example.json',
+];
 
 await mkdir(target, { recursive: true });
 

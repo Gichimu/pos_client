@@ -27,6 +27,13 @@ Browsers *do* allow an `https://` page to call `http://127.0.0.1` (localhost is 
 the mixed-content block), which is why this works from the cloud-hosted app. Chrome sends a
 Private Network Access preflight for those calls and the agent answers it.
 
+## Which machine gets the agent
+
+The agent must run on **the computer that both reaches the printers and runs the browser** -
+the POS computer itself. The app calls `http://127.0.0.1:9101`, so a developer laptop prints to
+its own agent (or to none), never to the shop's printers. Installing it anywhere else has no
+effect on the shop's receipts.
+
 ## Install, once per till
 
 Elevated PowerShell, one command:
@@ -84,6 +91,18 @@ becomes `updateUrl`, which is what lets that till update itself later.
 
 Printer names must match `Get-Printer` exactly, including oddities like `(Copy 1)`. If you
 leave them off, the installer prints every queue on the machine and you can re-run it.
+
+Two queues for the same printer model are common - `Xprinter XP-80` on one address and
+`Xprinter XP-80(Copy 1)` on another - and picking the wrong one prints nothing while looking
+correct. If you know the printers' addresses instead of their queue names, let the installer
+find the queue, which it reports so you can see what it matched:
+
+```powershell
+& $src -AppOrigin $app -CounterPrinterIp 192.168.123.50 -KitchenPrinterIp 192.168.123.100
+```
+
+The installer also refuses to stay quiet about a queue that does not exist: if a configured
+name is not among `Get-Printer`, it prints every queue with the address each one points at.
 
 Verify, and list the queue names for the next till:
 
@@ -175,6 +194,34 @@ name. A network printer with its own IP only needs to be reachable through a que
 not in Windows yet, add it once with *Add printer → Add manually → TCP/IP port → its IP*.
 
 ## Troubleshooting
+
+Start here, on the POS computer itself:
+
+```powershell
+$src = "$env:TEMP\diagnose-print.ps1"
+Invoke-WebRequest "$app/print-agent/diagnose.ps1" -OutFile $src
+Unblock-File $src
+& $src -AppOrigin $app                  # add -SendTestTicket to print one kitchen sheet
+```
+
+It checks the agent, both queue names, whether the address behind each queue answers (or its
+USB device is attached), the origin allowlist and the scheduled task, and every failure prints
+the command that fixes it. Read-only unless you pass `-SendTestTicket`.
+
+### When every copy comes out of one printer
+
+That is the browser dialog, not the agent: all three jobs disappear into the default printer.
+Any one of these is enough to cause it, and they look identical from the till:
+
+1. **No agent on this computer.** The app calls `http://127.0.0.1:9101`, so an agent installed
+   on a developer laptop does nothing for the shop. `diagnose.ps1` fails at check 1.
+2. **Origin rejected** — the app is opened at an address that is not in `appOrigins`, so the
+   agent answers 403 and the app falls back. The agent log records `rejected origin <url>`.
+3. **A configured queue does not exist, or points at a dead address.** The job fails on the
+   agent, the app falls back, and the slip lands on the default printer.
+
+The last one is the quietest, because the app cannot tell a refusal from an absence: in both
+cases a fallback is the only way to keep the till usable.
 
 - **Nothing prints, log says "No printer configured"** — `printers.<target>.name` is blank or
   misspelled. `Get-Printer` lists the truth.

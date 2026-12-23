@@ -22,8 +22,16 @@
   Stages the agent (download, dependencies, config) without registering the scheduled task and
   without needing admin. Useful for rehearsing the install or for pre-staging a machine.
 
+.PARAMETER CounterPrinterIp
+  The counter printer's IP, when you know the address but not the exact Windows queue name.
+  The queue on this PC whose TCP/IP port matches is used. Same for -KitchenPrinterIp.
+
 .EXAMPLE
   .\install.ps1 -CounterPrinter "EPSON TM-T20III" -KitchenPrinter "EPSON TM-U220" -AppOrigin "https://pos.example.com"
+
+.EXAMPLE
+  # Pick both queues by the printers' own IPs, so a "(Copy 1)" suffix cannot break the match.
+  .\install.ps1 -AppOrigin "https://pos.example.com" -CounterPrinterIp 192.168.123.50 -KitchenPrinterIp 192.168.123.100
 
 .EXAMPLE
   # The agent files are not next to this script - fetch them from the deployed app.
@@ -36,6 +44,8 @@
 param(
   [Parameter(Mandatory = $false)][string] $CounterPrinter,
   [Parameter(Mandatory = $false)][string] $KitchenPrinter,
+  [Parameter(Mandatory = $false)][string] $CounterPrinterIp,
+  [Parameter(Mandatory = $false)][string] $KitchenPrinterIp,
   [Parameter(Mandatory = $false)][string] $AppOrigin,
   [Parameter(Mandatory = $false)][string] $InstallDir = (Join-Path $env:ProgramData 'ChasespotPOS\print-agent'),
   [Parameter(Mandatory = $false)][string] $Token,
@@ -163,15 +173,86 @@ if ($AppOrigin) {
   $config.updateUrl = $origin
 }
 
+# -- 4a. resolve queues ---------------------------------------------------
+# A till often has several queues for the same printer model ("Xprinter XP-80" and
+# "Xprinter XP-80(Copy 1)" pointing at two different addresses), so a name that looks
+# right can silently feed the wrong hardware. Resolving by the printer's own IP is
+# unambiguous, and every queue is reported with its address when a name cannot be found.
+function Get-QueueAddresses {
+  foreach ($printer in Get-Printer) {
+    $port = Get-PrinterPort -Name $printer.PortName -ErrorAction SilentlyContinue
+    [pscustomobject]@{
+      Printer = $printer.Name
+      Port    = $printer.PortName
+      Address = if ($port) { $port.PrinterHostAddress } else { '' }
+    }
+  }
+}
+
+function Resolve-QueueByIp([string] $address) {
+  if (-not $address) { return $null }
+  foreach ($queue in Get-QueueAddresses) {
+    if ($queue.Address -eq $address) { return $queue.Printer }
+  }
+  return $null
+}
+
+$ipPattern = '^\d{1,3}(\.\d{1,3}){3}$'
+
+foreach ($target in @('counter', 'kitchen')) {
+  $ipParam = if ($target -eq 'counter') { $CounterPrinterIp } else { $KitchenPrinterIp }
+  $current = $config.printers[$target].name
+
+  # Accept an address pasted into -CounterPrinter / -KitchenPrinter as well.
+  if (-not $ipParam -and $current -match $ipPattern) { $ipParam = $current; $current = '' }
+
+  if ($ipParam) {
+    $resolved = Resolve-QueueByIp $ipParam
+    if ($resolved) {
+      $config.printers[$target].name = $resolved
+      Write-Host "    $target printer $ipParam -> queue '$resolved'"
+    }
+    else {
+      Write-Warn "No Windows queue on this PC points at $ipParam ($target printer)."
+      Write-Warn "Add it once: Printers -> Add printer -> Add manually -> TCP/IP port -> $ipParam"
+    }
+  }
+}
+
 # Write UTF-8 explicitly without a BOM. Set-Content -Encoding UTF8 adds one on PowerShell 5.1
 # and the JSON parser in the agent rejects a leading BOM.
 $json = $config | ConvertTo-Json -Depth 6
 [System.IO.File]::WriteAllText($configFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 
-if (-not $config.printers.counter.name -or -not $config.printers.kitchen.name) {
-  Write-Warn 'Printer names are still blank. Available Windows queues:'
-  Get-Printer | Select-Object -ExpandProperty Name | ForEach-Object { Write-Warn "  - $_" }
-  Write-Warn 'Set them in config.json or re-run with -CounterPrinter / -KitchenPrinter.'
+# A misspelled or absent queue is the most common reason a till prints nothing, and the agent
+# only discovers it at print time, so check it here while the operator is still watching.
+$knownQueues = @(Get-Printer | Select-Object -ExpandProperty Name)
+$problems = @()
+foreach ($target in @('counter', 'kitchen')) {
+  $name = $config.printers[$target].name
+  if (-not $name) { $problems += "$target printer has no queue name" }
+  elseif ($knownQueues -notcontains $name) { $problems += "$target printer '$name' is not a queue on this PC" }
+}
+
+if ($problems.Count) {
+  Write-Warn 'These configured printers cannot print:'
+  $problems | ForEach-Object { Write-Warn "  - $_" }
+  Write-Warn 'Windows queues on this PC, and the address each one points at:'
+  Get-QueueAddresses | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+  Write-Warn 'Fix with -CounterPrinter / -KitchenPrinter, or pass -CounterPrinterIp / -KitchenPrinterIp.'
+}
+
+# Without a deployed origin the cloud app is rejected and everything silently falls back to
+# the print dialog, where one printer serves every job. Worth shouting about.
+$hasDeployedOrigin = $false
+foreach ($o in $config.appOrigins) {
+  if ($o -notlike 'http://localhost*' -and $o -notlike 'http://127.0.0.1*') { $hasDeployedOrigin = $true }
+}
+if (-not $hasDeployedOrigin) {
+  Write-Warn 'No deployed app origin in appOrigins.'
+  Write-Warn 'The app at your real URL will be rejected and every job will print through the'
+  Write-Warn 'browser dialog, all on whichever printer that dialog defaults to.'
+  Write-Warn 'Re-run with: -AppOrigin https://your-deployed-app'
 }
 
 # -- 5. scheduled task ----------------------------------------------------
