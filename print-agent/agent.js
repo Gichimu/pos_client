@@ -18,9 +18,9 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const TASK_NAME = 'ChasespotPOS Print Agent';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -211,34 +211,41 @@ async function checkForUpdate(config) {
     const match = remote.match(/const VERSION = '([^']+)'/);
     if (!match || match[1] === VERSION) return;
 
+    const next = match[1];
     const target = path.join(__dirname, 'agent.js');
-    fs.writeFileSync(`${target}.next`, remote, 'utf8');
-    fs.renameSync(`${target}.next`, target);
-    log(`updated agent ${VERSION} -> ${match[1]}, restarting`);
-    restartTask();
+    const staged = `${target}.next`;
+
+    // A version that has already been swapped in once is never retried: if it fails to
+    // start, retrying it on every check would leave the till in a crash loop.
+    if (fs.existsSync(`${target}.skip-${next}`)) return;
+
+    fs.writeFileSync(staged, remote, 'utf8');
+
+    // A truncated download must never be allowed to replace a working agent, because the
+    // task would then restart into a file that cannot parse.
+    const syntax = spawnSync(process.execPath, ['--check', staged], { encoding: 'utf8' });
+    if (syntax.status !== 0) {
+      fs.rmSync(staged, { force: true });
+      const detail = String(syntax.stderr || '').trim().split('\n')[0];
+      log(`update ${VERSION} -> ${next} rejected, downloaded file does not parse: ${detail}`);
+      return;
+    }
+
+    fs.renameSync(staged, target);
+    fs.writeFileSync(`${target}.skip-${next}`, new Date().toISOString(), 'utf8');
+    log(`updated agent ${VERSION} -> ${next}, exiting so the scheduled task restarts it`);
+
+    // Deliberately does NOT try to restart itself. The old code spawned a helper that
+    // ran `schtasks /end` then `schtasks /run`, but that helper lives inside the task's
+    // job object and is killed the moment this process exits, so the agent stayed down
+    // until someone noticed. The task repeats every minute instead (see install.ps1),
+    // which recovers from a clean exit, a crash or a kill alike.
+    updating = false;
+    process.exit(0);
   } catch (err) {
     log(`update check failed: ${err.message}`);
   } finally {
     updating = false;
-  }
-}
-
-/** Bounces the scheduled task so the new agent.js is picked up. */
-function restartTask() {
-  const script =
-    `Start-Sleep -Seconds 2; ` +
-    `schtasks /end /tn "${TASK_NAME}" | Out-Null; ` +
-    `Start-Sleep -Seconds 1; ` +
-    `schtasks /run /tn "${TASK_NAME}" | Out-Null`;
-  try {
-    spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    }).unref();
-    setTimeout(() => process.exit(0), 750);
-  } catch (err) {
-    log(`restart failed: ${err.message} — restart the "${TASK_NAME}" task manually`);
   }
 }
 

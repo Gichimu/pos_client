@@ -124,7 +124,11 @@ That needs no admin and leaves the machine untouched:
 That was the objection to this approach, and the scheduled task is the answer:
 
 - the task fires at every boot, before anyone logs in,
-- Task Scheduler restarts it within a minute if it crashes,
+- the task also **repeats every minute**, so it restarts the agent whether it crashed,
+  was killed, or exited cleanly — those last two are why a plain "restart on failure"
+  setting is not enough, since an exit code of 0 counts as success,
+- running instances are left alone (`MultipleInstances IgnoreNew`), so the repeat is a
+  check rather than a duplicate,
 - it runs headless under SYSTEM, so no console window and nobody to close it,
 - `install.ps1` is the *only* manual step, once per machine.
 
@@ -132,8 +136,22 @@ That was the objection to this approach, and the scheduled task is the answer:
 
 `updateUrl` is set to the deployed app origin. Every 30 minutes the agent fetches
 `<AppOrigin>/print-agent/agent.js`, compares the embedded `VERSION`, and if it differs it
-replaces itself and bounces the scheduled task. To ship a new agent, bump `VERSION` in
-`agent.js`, deploy the app, and the tills pick it up on their own.
+validates the download with `node --check`, swaps it in and exits. The task's minute repeat
+then starts the new version. To ship a new agent, bump `VERSION` in `agent.js`, deploy the
+app, and the tills pick it up on their own.
+
+Two guards exist because both failure modes happened on a live till:
+
+- **It validates before swapping** — a truncated download never replaces a working agent.
+- **It never exits for a version it already installed** (`agent.js.skip-<version>`). A
+  release that cannot start would otherwise be pulled down, swapped in and crashed on
+  every check, forever.
+
+An agent that exits to update stays down for up to a minute, which is the trade for never
+leaving a till with no agent at all. Earlier versions tried to restart themselves from a
+child process; that child lives inside the task's job object and is killed the instant the
+agent exits, which is how a till ends up printing everything on one printer while its task
+still reports `Ready, last result 0`.
 
 `agent.js` and `package.json` reach `public/print-agent/` through `npm run agent:sync`, which
 `ng build` runs automatically.

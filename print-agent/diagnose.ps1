@@ -80,6 +80,10 @@ if ($AppOrigin) { Write-Host "  app:     $AppOrigin" }
 Write-Host ''
 
 # -- 1. is the agent running here -----------------------------------------
+# Read the task first: "not answering" has two very different causes, and calling an
+# installed-but-stopped agent "not installed" sends people down the wrong path.
+$task = Get-ScheduledTask -TaskName 'ChasespotPOS Print Agent' -ErrorAction SilentlyContinue
+
 $health = $null
 $config = $null
 try {
@@ -87,8 +91,15 @@ try {
   Write-Verdict 'agent answers on this PC' $true "agent v$($health.version), browser: $($health.browser)" ''
 }
 catch {
-  Write-Verdict 'agent answers on this PC' $false "nothing answered at $AgentUrl" `
-    'install it on THIS computer (the one with the printers and the browser), see print-agent/README.md'
+  if ($task) {
+    Write-Verdict 'agent answers on this PC' $false `
+      "installed as a scheduled task (state $($task.State)) but nothing is listening on $AgentUrl" `
+      "Start-ScheduledTask -TaskName 'ChasespotPOS Print Agent'"
+  }
+  else {
+    Write-Verdict 'agent answers on this PC' $false "nothing answered at $AgentUrl and no scheduled task exists" `
+      'install it on THIS computer (the one with the printers and the browser), see print-agent/README.md'
+  }
 }
 
 # -- 2. are both queues configured and present ----------------------------
@@ -107,7 +118,19 @@ if ($health) {
     $queue = Get-QueueAddress $name
     if (-not $queue) {
       Write-Verdict "$target printer queue '$name' exists" $false 'no queue with that name on this PC' `
-        'Get-Printer lists the real names; re-run install.ps1 -CounterPrinterIp / -KitchenPrinterIp to pick by address'
+        're-run install.ps1 with the name below, or -CounterPrinterIp / -KitchenPrinterIp to pick by address'
+
+      # Printed once, as plain lines: a table truncates the one field that has to be copied
+      # exactly, and that is how a wrong name survives three install attempts.
+      if (-not $script:listedQueues) {
+        $script:listedQueues = $true
+        Write-Host '         queues on this PC (copy the name exactly, quotes included in text not in the argument):' -ForegroundColor Gray
+        foreach ($printer in Get-Printer) {
+          $port = Get-PrinterPort -Name $printer.PortName -ErrorAction SilentlyContinue
+          $where = if ($port -and $port.PrinterHostAddress) { $port.PrinterHostAddress } else { "port $($printer.PortName)" }
+          Write-Host ("           '{0}'  ->  {1}" -f $printer.Name, $where) -ForegroundColor Gray
+        }
+      }
     }
     else {
       Write-Verdict "$target printer queue '$name' exists" $true "port $($queue.Port), address $($queue.Address)" ''
@@ -177,14 +200,21 @@ if ($health) {
 }
 
 # -- 5. does anything keep the agent running ------------------------------
-$task = Get-ScheduledTask -TaskName 'ChasespotPOS Print Agent' -ErrorAction SilentlyContinue
 if ($task) {
   $info = $task | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
-  Write-Verdict 'agent starts with Windows' ($task.State -ne 'Disabled') "task '$($task.TaskName)', state $($task.State), last result $($info.LastTaskResult)" `
-    'Start-ScheduledTask -TaskName ''ChasespotPOS Print Agent'''
+  $repeats = @($task.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval })
+  if ($repeats.Count -gt 0) {
+    Write-Verdict 'agent is supervised' $true `
+      "task state $($task.State), restarts every $($repeats[0].Repetition.Interval), last result $($info.LastTaskResult)" ''
+  }
+  else {
+    Write-Verdict 'agent is supervised' $false `
+      "task state $($task.State), but it has no repeat trigger: once the agent exits it is never restarted" `
+      're-run install.ps1 (1.2.0 or later) so the task restarts it within a minute'
+  }
 }
 else {
-  Write-Verdict 'agent starts with Windows' $false 'scheduled task is not registered, so the agent dies with the session' `
+  Write-Verdict 'agent is supervised' $false 'scheduled task is not registered, so the agent dies with the session' `
     're-run install.ps1 from an elevated prompt'
 }
 

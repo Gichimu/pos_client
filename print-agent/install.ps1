@@ -237,8 +237,14 @@ foreach ($target in @('counter', 'kitchen')) {
 if ($problems.Count) {
   Write-Warn 'These configured printers cannot print:'
   $problems | ForEach-Object { Write-Warn "  - $_" }
+  # One queue per line, printed with Write-Host rather than Format-Table: a table puts the
+  # widest column first, and in a narrow console that truncates the printer name itself -
+  # which is the one field the operator needs to copy exactly.
   Write-Warn 'Windows queues on this PC, and the address each one points at:'
-  Get-QueueAddresses | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+  foreach ($queue in Get-QueueAddresses) {
+    $where = if ($queue.Address) { $queue.Address } else { "port $($queue.Port)" }
+    Write-Warn ("  '{0}'  ->  {1}" -f $queue.Printer, $where)
+  }
   Write-Warn 'Fix with -CounterPrinter / -KitchenPrinter, or pass -CounterPrinterIp / -KitchenPrinterIp.'
 }
 
@@ -263,7 +269,17 @@ if ($SkipTask) {
 else {
   Write-Step "Registering scheduled task '$taskName'"
   $action = New-ScheduledTaskAction -Execute $node -Argument "`"$(Join-Path $InstallDir 'agent.js')`"" -WorkingDirectory $InstallDir
+
+  # At startup alone is not a supervisor. A task whose process exits - which a self update
+  # does deliberately - counts as finished and Windows never starts it again, so the till
+  # silently loses printing until someone notices. Repeating every minute makes the task
+  # look at the agent continuously: running instances are ignored (MultipleInstances
+  # IgnoreNew), a missing one is started within a minute, whatever ended it.
   $trigger = New-ScheduledTaskTrigger -AtStartup
+  $repetition = New-ScheduledTaskTrigger -Once -At (Get-Date).Date `
+    -RepetitionInterval (New-TimeSpan -Minutes 1) `
+    -RepetitionDuration ([TimeSpan]::MaxValue)
+  $trigger.Repetition = $repetition.Repetition
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
